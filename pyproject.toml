@@ -1,8 +1,8 @@
 [build-system]
 # Specifies that scikit-build-core is needed to build the package
 requires = [
-    "scikit-build-core>=0.7",  # Use scikit-build-core for CMake projects
-    "pybind11>=2.5.0",         # Often needed during build time for pybind11 projects
+    "scikit-build-core==0.11.6",
+    "pybind11==3.0.1",
     # "numpy>=1.16.0",           # If headers are needed during build
 ]
 build-backend = "scikit_build_core.build"
@@ -62,6 +62,13 @@ cmake.version = ">=3.18"
 # name inside the wheel. If a dict, provides a mapping of package name to source
 # directory.
 wheel.packages = ["bitepy"]
+wheel.exclude = [
+    "bitepy/cpp_source_submodule/**",
+    "**/*.cpp", "**/*.h", "**/*.hpp",
+    "**/*.bc", "**/*.ll", "**/*.o", "**/*.obj",
+    "**/*.pdb", "**/*.dSYM/**",
+]
+install.strip = true
 
 
 # Settings related to wheel building

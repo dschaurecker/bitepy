@@ -1,4 +1,14 @@
-cmake_minimum_required(VERSION 3.15)
+cmake_minimum_required(VERSION 3.18)
+
+# Respect cibuildwheel's deployment target and explicit local overrides.
+if(CMAKE_HOST_APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
+    if(DEFINED ENV{MACOSX_DEPLOYMENT_TARGET})
+        set(CMAKE_OSX_DEPLOYMENT_TARGET "$ENV{MACOSX_DEPLOYMENT_TARGET}" CACHE STRING "Minimum macOS version")
+    else()
+        set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
+    endif()
+endif()
+
 project(bitepy LANGUAGES CXX)
 
 find_package(Python3 COMPONENTS Interpreter Development.Module REQUIRED)
@@ -40,9 +50,8 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15")
-
-pybind11_add_module(_bitepy
+# Optimization and stripping are configured explicitly below and in pyproject.toml.
+pybind11_add_module(_bitepy NO_EXTRAS
     bitepy/_bitepy.cpp
     bitepy/cpp_source_submodule/bite/src/Simulation.cpp
     bitepy/cpp_source_submodule/bite/src/GeneralStageProblem.cpp
@@ -67,6 +76,8 @@ set_target_properties(_bitepy
         CXX_STANDARD 20
         CXX_STANDARD_REQUIRED YES
         CXX_EXTENSIONS NO
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN YES
 )
 
 target_include_directories(_bitepy PRIVATE
@@ -82,7 +93,7 @@ else()
 endif()
 
 if(WIN32)
-    target_link_libraries(_bitepy PRIVATE dbghelp)  # Fixed target name from _bite to _bitepy
+    target_link_libraries(_bitepy PRIVATE dbghelp shell32 ole32)
 endif()
 
 target_link_libraries(_bitepy
@@ -92,16 +103,18 @@ target_link_libraries(_bitepy
         # gurobi120
 )
 
-if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    target_compile_options(_bitepy PRIVATE /O2 /clang:-funroll-loops /clang:-flto)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(_bitepy PRIVATE
         -O3          # Optimization level
         -funroll-loops # Loop unrolling optimization
         -flto        # Link-time optimization (compile part)
-        -std=c++20   # Set C++ standard
     )
     target_link_options(_bitepy PRIVATE
         -flto        # Link-time optimization (link part)
     )
+    target_compile_options(_bitepy PRIVATE "$<$<CONFIG:Release>:-g0>")
 
 elseif (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     target_compile_options(_bitepy PRIVATE
@@ -110,6 +123,23 @@ elseif (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     )
     target_link_options(_bitepy PRIVATE
         /LTCG       # Link-time code generation (LTO link part for MSVC)
+    )
+endif()
+
+if(APPLE)
+    target_link_options(_bitepy PRIVATE "$<$<CONFIG:Release>:LINKER:-exported_symbol,_PyInit__bitepy>")
+elseif(UNIX)
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/bitepy-exports.map"
+        "{ global: PyInit__bitepy; local: *; };\n")
+    target_link_options(_bitepy PRIVATE
+        "$<$<CONFIG:Release>:LINKER:--version-script=${CMAKE_CURRENT_BINARY_DIR}/bitepy-exports.map>"
+        "$<$<CONFIG:Release>:LINKER:--exclude-libs,ALL>"
+    )
+elseif(WIN32)
+    target_link_options(_bitepy PRIVATE
+        "$<$<CONFIG:Release>:LINKER:/DEBUG:NONE>"
+        "$<$<CONFIG:Release>:LINKER:/OPT:REF>"
+        "$<$<CONFIG:Release>:LINKER:/OPT:ICF>"
     )
 endif()
 

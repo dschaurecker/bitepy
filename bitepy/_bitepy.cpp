@@ -22,6 +22,31 @@ namespace py = pybind11;
 using simParams = SimulationParameters;
 using sim = Simulation;
 
+namespace {
+template <typename Engine>
+void submitLimitOrdersCompat(
+    Engine& engine,
+    const std::vector<std::string>& transaction_times,
+    const std::vector<double>& prices,
+    const std::vector<double>& volumes,
+    const std::vector<std::string>& sides,
+    const std::vector<std::string>& delivery_times) {
+    // Newer engine revisions accept optional cancellation times. An empty
+    // vector retains the behavior of bitepy's existing five-argument API.
+    if constexpr (requires {
+        engine.submitLimitOrdersAndGetMatches(
+            transaction_times, prices, volumes, sides, delivery_times,
+            std::vector<std::string>{});
+    }) {
+        engine.submitLimitOrdersAndGetMatches(
+            transaction_times, prices, volumes, sides, delivery_times, {});
+    } else {
+        engine.submitLimitOrdersAndGetMatches(
+            transaction_times, prices, volumes, sides, delivery_times);
+    }
+}
+}  // namespace
+
 PYBIND11_MODULE(_bitepy, m) {
     m.doc() = "pybind11 wrapper for the Simulation C++ code";
     // Params class
@@ -196,7 +221,7 @@ PYBIND11_MODULE(_bitepy, m) {
                 const std::vector<double>& volumes,
                 const std::vector<std::string>& sides,
                 const std::vector<std::string>& delivery_times) {
-            self.submitLimitOrdersAndGetMatches(transaction_times, prices, volumes, sides, delivery_times);
+            submitLimitOrdersCompat(self, transaction_times, prices, volumes, sides, delivery_times);
             // Return empty list since this method no longer returns matches directly
             return py::list();
         }, py::arg("transaction_times"), py::arg("prices"), py::arg("volumes"), py::arg("sides"), py::arg("delivery_times"))

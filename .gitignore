@@ -3,6 +3,10 @@ bitepy/cpp_source_submodule/*
 
 dist/*
 
+# Python bytecode
+__pycache__/
+*.py[co]
+
 # Prerequisites
 *.d
 
