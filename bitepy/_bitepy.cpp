@@ -13,6 +13,8 @@
 // #include <pybind11/numpy.h>        // if you need NumPy arrays
 #include <pybind11/chrono.h>       // if you need chrono conversions
 
+#include <limits>
+
 #include "Simulation.h"
 
 namespace py = pybind11;
@@ -429,8 +431,13 @@ PYBIND11_MODULE(_bitepy, m) {
                         pyRecord["current_time"] = ExecMarketOrder::epochToDateTimeMS(currTime);
                         pyRecord["delivery_hour"] = ExecMarketOrder::epochToDateTime(delHour);
                         pyRecord["volume"] = volume / 10.0;
-                        pyRecord["price_full"] = price.first / 1000.0;
-                        pyRecord["worst_accepted_price"] = price.second / 100.0;
+                        if (price.second == std::numeric_limits<int>::min()) {
+                            pyRecord["avg_price"] = py::none();
+                            pyRecord["worst_accepted_price"] = py::none();
+                        } else {
+                            pyRecord["avg_price"] = price.first / 100.0;
+                            pyRecord["worst_accepted_price"] = price.second / 100.0;
+                        }
                         vol_price_list.append(pyRecord);
                     }
                 }

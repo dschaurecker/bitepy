@@ -540,7 +540,7 @@ class Simulation:
         Args:
             is_last (bool): If True, indicates this is the last iteration of data.
             frequency (int): The frequency (in seconds) at which price data is retrieved.
-            volumes (np.ndarray): A 1D numpy array of volumes for which prices are returned.
+            volumes (np.ndarray): A 1D array of whole-MW quantities to quote on both sides.
 
         Processing Steps:
             - Validate input parameters for correct format and values.
@@ -551,9 +551,12 @@ class Simulation:
             pd.DataFrame: A DataFrame with columns:
                 - current_time: Time of the export (UTC).
                 - delivery_hour: Delivery period time (UTC).
-                - volume: The volume for which the price is exported (MWh).
-                - price_full: The full price (cashflow) for the volume (€).
+                - volume: Signed delivery energy (MWh). Positive means buy and negative means sell.
+                - avg_price: Volume-weighted average quoted price (€/MWh), at cent precision.
                 - worst_accepted_price: Market price of the worst matched order (€/MWh).
+
+            Both price fields are missing when there is insufficient liquidity for the requested quantity.
+            This API returns quotes. The previous price_full column was removed.
         """
         if len(volumes.shape) != 1:
             raise ValueError("volumes must be a 1D numpy array")
