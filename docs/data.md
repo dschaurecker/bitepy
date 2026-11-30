@@ -13,4 +13,10 @@ delivery starts must align to the UTC quarter-hour grid. The parser writes
 the duration column for you. Quarter-hour binaries include the duration in
 their header. Existing hourly CSVs and binaries are supported.
 
+For 2021 and later EPEX archives, install `bitepy[fast]` and use
+`Data(product_type="15min").parse_market_data_fast(..., market_type="EPEX")`
+for quarter-hour parsing. For hourly parsing, use `Data()`. Call the fast
+method inside an `if __name__ == "__main__"` guard when running it from a
+script. Convert the resulting CSVs with the same `Data` product type.
+
 ::: bitepy.Data
