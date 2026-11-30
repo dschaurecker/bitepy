@@ -112,6 +112,7 @@ class Results:
         daily_volumes_df.index = pd.to_datetime(daily_volumes_df.index).tz_localize("UTC")
 
 
-        fig = hm.HeatmapFigure(df, daily_volumes_df, 'storage', interval_minutes=60, figsize=(14, 8))
+        interval_minutes = self.logs["decision_record"].attrs.get("product_duration_minutes", 60)
+        fig = hm.HeatmapFigure(df, daily_volumes_df, 'storage', interval_minutes=interval_minutes, figsize=(14, 8))
         plt.show()
 

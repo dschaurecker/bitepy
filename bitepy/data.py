@@ -15,6 +15,7 @@ import os
 from tqdm import tqdm
 from pathlib import Path
 from datetime import datetime
+from .products import product_definition, validate_data_product_type, validate_delivery_grid
 
 try:
     from ._bitepy import Simulation_cpp
@@ -25,9 +26,14 @@ except ImportError as e:
 
 
 class Data:
-    def __init__(self):
-        """Initialize a Data instance."""
-        pass
+    def __init__(self, product_type: str = "1h"):
+        """Select homogeneous hourly (``1h``) or quarter-hour (``15min``) data."""
+        self.product_duration_minutes, self._product_names = product_definition(product_type)
+        self._product_type = product_type
+
+    @property
+    def product_type(self):
+        return self._product_type
 
     def _load_csv(self, file_path):
         """
@@ -48,15 +54,67 @@ class Data:
             },
         )
         df.rename(columns={"Unnamed: 0": "id"}, inplace=True)
+        validate_data_product_type(df, self.product_type)
+        validate_delivery_grid(df["start"], self.product_type)
         ids = df["id"].to_numpy(dtype=np.int64).tolist()
         initials = df["initial"].to_numpy(dtype=np.int64).tolist()
-        sides = df["side"].to_numpy(dtype="str").tolist()
-        starts = df["start"].to_numpy(dtype="str").tolist()
-        transactions = df["transaction"].to_numpy(dtype="str").tolist()
-        validities = df["validity"].to_numpy(dtype="str").tolist()
+        # Note: .to_numpy(dtype="str") truncates strings to 1 char on
+        # pandas>=3 / numpy>=2 when the column contains pd.NA values.
+        # Use .fillna("<NA>").astype(str).tolist() instead.
+        sides = df["side"].fillna("<NA>").astype(str).tolist()
+        starts = df["start"].fillna("<NA>").astype(str).tolist()
+        transactions = df["transaction"].fillna("<NA>").astype(str).tolist()
+        validities = df["validity"].fillna("<NA>").astype(str).tolist()
         prices = df["price"].to_numpy(dtype=np.float64).tolist()
         quantities = df["quantity"].to_numpy(dtype=np.float64).tolist()
         return ids, initials, sides, starts, transactions, validities, prices, quantities
+
+    def _load_raw_orders(self, zip_file, csv_file_name, *, legacy):
+        """Filter while reading to avoid retaining full multi-GB EPEX tables."""
+        if legacy:
+            columns = {
+                "Order ID", "Initial ID", "Side", "Product", "Delivery Start",
+                "Delivery End", "Is User Defined Block", "Action code",
+                "Transaction Time", "Validity time", "Price", "Quantity", "Volume",
+            }
+            start_col, end_col = "Delivery Start", "Delivery End"
+            action_col, block_col = "Action code", "Is User Defined Block"
+            options = dict(sep=";", decimal=".")
+        else:
+            columns = {
+                "OrderId", "InitialId", "Side", "Product", "DeliveryStart",
+                "DeliveryEnd", "UserDefinedBlock", "ActionCode", "TransactionTime",
+                "ValidityTime", "Price", "Quantity", "QuantityUnit", "Volume", "VolumeUnit",
+            }
+            start_col, end_col = "DeliveryStart", "DeliveryEnd"
+            action_col, block_col = "ActionCode", "UserDefinedBlock"
+            options = dict(sep=",", decimal=".", skiprows=1)
+
+        pieces = []
+        with zip_file.open(csv_file_name) as stream:
+            for chunk in pd.read_csv(stream, usecols=lambda col: col in columns, chunksize=250_000, **options):
+                selected = chunk.loc[
+                    chunk["Product"].isin(self._product_names)
+                    & chunk[block_col].eq(0 if legacy else "N")
+                    & chunk[action_col].isin(["A", "D", "C", "I"])
+                ]
+                if selected.empty:
+                    continue
+                starts = pd.to_datetime(selected[start_col], utc=True)
+                ends = pd.to_datetime(selected[end_col], utc=True)
+                if not (ends - starts).eq(pd.Timedelta(minutes=self.product_duration_minutes)).all():
+                    raise ValueError("Raw EPEX delivery duration does not match the selected product_type")
+                validate_delivery_grid(starts, self.product_type)
+                if "QuantityUnit" in selected and not selected["QuantityUnit"].isin(["MAW", "MW"]).all():
+                    raise ValueError("EPEX Quantity must be expressed in MW (MAW)")
+                if "VolumeUnit" in selected and not selected["VolumeUnit"].eq("MWH").all():
+                    raise ValueError("EPEX Volume must be expressed in MWh (MWH)")
+                if "Volume" in selected:
+                    energy = selected["Quantity"] * self.product_duration_minutes / 60
+                    if not np.allclose(selected["Volume"], energy, rtol=0, atol=1e-9):
+                        raise ValueError("EPEX Volume does not equal Quantity times product duration")
+                pieces.append(selected)
+        return pd.concat(pieces) if pieces else pd.DataFrame(columns=sorted(columns))
 
     def _read_id_table_2020(self, timestamp, datapath):
         year = timestamp.strftime("%Y")
@@ -70,14 +128,14 @@ class Data:
 
         # Read data from the CSV inside the zip file
         zip_file = ZipFile(f"{datapath}/{year}/{month}/" + zip_file_name)
-        df = (pd.read_csv(zip_file.open(csv_file_name), sep=";", decimal=".")
+        df = (self._load_raw_orders(zip_file, csv_file_name, legacy=True)
               .drop_duplicates(subset=["Order ID", "Initial ID", "Action code", "Validity time", "Price", "Quantity"])
               .loc[lambda x: x["Is User Defined Block"] == 0]
-              .loc[lambda x: (x["Product"] == "Intraday_Hour_Power") | (x["Product"] == "XBID_Hour_Power")]
+              .loc[lambda x: x["Product"].isin(self._product_names)]
               .loc[lambda x: (x["Action code"] == "A") | (x["Action code"] == "D") | (x["Action code"] == "C") | (x["Action code"] == "I")]
               .drop(["Delivery area", "Execution restriction", "Market area", "Parent ID", "Delivery End",
                      "Currency", "Product", "isOTC", "Is User Defined Block", "Unnamed: 20", "RevisionNo", "Entry time"],
-                    axis=1)
+                    axis=1, errors="ignore")
               .rename({"Order ID": "order",
                        "Initial ID": "initial",
                        "Delivery Start": "start",
@@ -160,20 +218,19 @@ class Data:
 
         # Read data from the CSV inside the zip file
         zip_file = ZipFile(f"{datapath}/{year}/{month}/" + zip_file_name)
-        df = (pd.read_csv(zip_file.open(csv_file_name), sep=",", decimal=".", skiprows=1)
+        df = (self._load_raw_orders(zip_file, csv_file_name, legacy=False)
               .drop_duplicates(subset=["OrderId", "InitialId", "ActionCode", "ValidityTime", "Price", "Quantity"])
               .loc[lambda x: x["UserDefinedBlock"] == "N"]
-              .loc[lambda x: (x["Product"] == "Intraday_Hour_Power") | (x["Product"] == "XBID_Hour_Power")]
+              .loc[lambda x: x["Product"].isin(self._product_names)]
               .loc[lambda x: (x["ActionCode"] == "A") | (x["ActionCode"] == "D") | (x["ActionCode"] == "C") | (x["ActionCode"] == "I")]
               .drop(["LinkedBasketId", "DeliveryArea", "ParentId", "DeliveryEnd", "Currency", "Product",
                      "UserDefinedBlock", "RevisionNo", "ExecutionRestriction", "CreationTime", "QuantityUnit",
-                     "Volume", "VolumeUnit"], axis=1)
+                     "Volume", "VolumeUnit"], axis=1, errors="ignore")
               .rename({"OrderId": "order",
                        "InitialId": "initial",
                        "DeliveryStart": "start",
                        "Side": "side",
                        "Price": "price",
-                       "Volume": "volume",
                        "ValidityTime": "validity",
                        "ActionCode": "action",
                        "TransactionTime": "transaction",
@@ -397,6 +454,8 @@ class Data:
             verbose (bool, optional): Print progress messages. Defaults to True.
         """
         
+        if market_type == "NordPool" and self.product_type == "15min":
+            raise ValueError("15min raw parsing is supported for EPEX; NordPool requires product_type='1h'")
         if not os.path.exists(savepath):
             os.makedirs(savepath)
         
@@ -449,6 +508,7 @@ class Data:
                 
                 # Combine and filter by transaction date
                 df = pd.concat([df1, df2])
+                df["product_duration_minutes"] = self.product_duration_minutes
                 df = df.sort_values(by='transaction')
                 df['transaction_date'] = pd.to_datetime(df['transaction']).dt.date
                 grouped = df.groupby('transaction_date')
@@ -458,8 +518,8 @@ class Data:
                 df['quantity'] = df['quantity'].round(1)
                 
                 save_date = dt1.date()
-                group = grouped.get_group(save_date)
-                daily_filename = f"{savepath}orderbook_{save_date}.csv"
+                group = grouped.get_group(save_date) if save_date in grouped.groups else df.iloc[:0]
+                daily_filename = os.path.join(savepath, f"orderbook_{save_date}.csv")
                 compression_options = dict(method='zip', archive_name=Path(daily_filename).name)
                 group.drop(columns='transaction_date').sort_values(by='transaction').fillna("").to_csv(
                     f'{daily_filename}.zip', compression=compression_options)
@@ -484,6 +544,7 @@ class Data:
             os.makedirs(save_path)
 
         _sim = Simulation_cpp()
+        _sim.params.productDurationMinutes = self.product_duration_minutes
         with tqdm(total=len(csv_list), desc="Writing Binaries", ncols=100, disable=not verbose) as pbar:
             for csv_file_path in csv_list:
                 filename = os.path.basename(csv_file_path)

@@ -33,6 +33,9 @@ PYBIND11_MODULE(_bitepy, m) {
         .def(py::init<>())
 
         // **Getter and Setter as properties**
+        .def_property("productDurationMinutes",
+                      &simParams::getProductDurationMinutesPy,
+                      &simParams::setProductDurationMinutesPy)
         .def_property("storageMax",
                       &simParams::getStorageMaxPy,   // Getter
                       &simParams::setStorageMaxPy)   // Setter
@@ -208,7 +211,7 @@ PYBIND11_MODULE(_bitepy, m) {
                 pyMatch["match_timestamp"] = match.formatMatchTimestamp();
                 pyMatch["delivery_hour"] = match.formatDeliveryHour();
                 pyMatch["match_price"] = match.match_price;
-                pyMatch["match_volume"] = match.match_volume / 10.;
+                pyMatch["match_volume"] = match.match_volume / self.params.getEnergyScale();
                 pyMatch["submitted_order_side"] = match.submitted_order_side;
                 pyMatch["existing_order_side"] = match.existing_order_side;
                 matchList.append(pyMatch);
@@ -276,6 +279,8 @@ PYBIND11_MODULE(_bitepy, m) {
 
 
         .def("getLogs", [](sim &self) {
+            const double energyScale = self.params.getEnergyScale();
+            const double rewardScale = self.params.getRewardScale();
             // C++ -> Python
             auto decRecord = self.getDecisionData();
             py::list decisionRec;
@@ -323,9 +328,9 @@ PYBIND11_MODULE(_bitepy, m) {
                 pyRecord["delivery"] = LogAcceptedOrder::epochToLocalDateTime(record.delivery);
                 pyRecord["type"] = record.type == LimitOrder::Type::Buy ? "Buy" : "Sell";
                 pyRecord["price"] = record.price / 100.0;
-                pyRecord["volume"] = record.volume / 10.0;
+                pyRecord["volume"] = record.volume / energyScale;
                 pyRecord["partial"] = record.partial;
-                pyRecord["partial_volume"] = record.partialVolume / 10.0;
+                pyRecord["partial_volume"] = record.partialVolume / energyScale;
                 accOrderList.append(pyRecord);
             }
 
@@ -338,15 +343,15 @@ PYBIND11_MODULE(_bitepy, m) {
                 pyRecord["time"] = ExecMarketOrder::epochToDateTimeMS(record.time);
                 pyRecord["last_solve_time"] = ExecMarketOrder::epochToDateTimeMS(record.lastSolveTime);
                 pyRecord["hour"] = ExecMarketOrder::epochToDateTime(record.hour);
-                pyRecord["reward"] = record.reward / 1000.0;
-                pyRecord["reward_incl_deg_costs"] = record.rewardInclDegCosts / 1000.0;
-                pyRecord["volume"] = record.volume / 10.0;
+                pyRecord["reward"] = record.reward / rewardScale;
+                pyRecord["reward_incl_deg_costs"] = record.rewardInclDegCosts / rewardScale;
+                pyRecord["volume"] = record.volume / energyScale;
                 pyRecord["type"] = record.type == LimitOrder::Type::Buy ? "Buy" : "Sell";
-                pyRecord["final_pos"] = record.finalPos / 10.0;
-                pyRecord["final_stor"] = record.finalStor / 10.0;
-                // pyRecord["prae_final_pos"] = record.praeFinalPos / 10.0;
-                // pyRecord["prae_final_stor"] = record.praeFinalStor / 10.0;
-                // pyRecord["prae_init_storage"] = record.praeInitStorage / 10.0;
+                pyRecord["final_pos"] = record.finalPos / energyScale;
+                pyRecord["final_stor"] = record.finalStor / energyScale;
+                // pyRecord["prae_final_pos"] = record.praeFinalPos / energyScale;
+                // pyRecord["prae_final_stor"] = record.praeFinalStor / energyScale;
+                // pyRecord["prae_init_storage"] = record.praeInitStorage / energyScale;
                 execOrderList.append(pyRecord);
             }
 
@@ -362,7 +367,7 @@ PYBIND11_MODULE(_bitepy, m) {
                 pyRecord["cancel"] = ForeLogOrder::epochToDateTimeMS(record.cancel);
                 pyRecord["type"] = record.type == LimitOrder::Type::Buy ? "Buy" : "Sell";
                 pyRecord["price"] = record.price / 100.0;
-                pyRecord["volume"] = record.volume / 10.0;
+                pyRecord["volume"] = record.volume / energyScale;
                 foreOrderList.append(pyRecord);
             }
 
@@ -375,15 +380,15 @@ PYBIND11_MODULE(_bitepy, m) {
                 pyRecord["time"] = ExecMarketOrder::epochToDateTimeMS(record.time);
                 pyRecord["last_solve_time"] = ExecMarketOrder::epochToDateTimeMS(record.lastSolveTime);
                 pyRecord["hour"] = ExecMarketOrder::epochToDateTime(record.hour);
-                pyRecord["reward"] = record.reward / 1000.0;
-                pyRecord["reward_incl_deg_costs"] = record.rewardInclDegCosts / 1000.0;
-                pyRecord["volume"] = record.volume / 10.0;
+                pyRecord["reward"] = record.reward / rewardScale;
+                pyRecord["reward_incl_deg_costs"] = record.rewardInclDegCosts / rewardScale;
+                pyRecord["volume"] = record.volume / energyScale;
                 pyRecord["type"] = record.type == LimitOrder::Type::Buy ? "Buy" : "Sell";
-                pyRecord["final_pos"] = record.finalPos / 10.0;
-                pyRecord["final_stor"] = record.finalStor / 10.0;
-                // pyRecord["prae_final_pos"] = record.praeFinalPos / 10.0;
-                // pyRecord["prae_final_stor"] = record.praeFinalStor / 10.0;
-                // pyRecord["prae_init_storage"] = record.praeInitStorage / 10.0;
+                pyRecord["final_pos"] = record.finalPos / energyScale;
+                pyRecord["final_stor"] = record.finalStor / energyScale;
+                // pyRecord["prae_final_pos"] = record.praeFinalPos / energyScale;
+                // pyRecord["prae_final_stor"] = record.praeFinalStor / energyScale;
+                // pyRecord["prae_init_storage"] = record.praeInitStorage / energyScale;
                 removedOrdersList.append(pyRecord);
             }
 
@@ -395,7 +400,7 @@ PYBIND11_MODULE(_bitepy, m) {
                 pyRecord["dp_run"] = record.dpRun;
                 pyRecord["time"] = BalancingOrder::epochToDateTimeMS(record.time);
                 pyRecord["hour"] = BalancingOrder::epochToDateTime(record.hour);
-                pyRecord["volume"] = record.volume / 10.0;
+                pyRecord["volume"] = record.volume / energyScale;
                 balOrderList.append(pyRecord);
             }
             // Return the results to Python
@@ -430,7 +435,7 @@ PYBIND11_MODULE(_bitepy, m) {
                         py::dict pyRecord;
                         pyRecord["current_time"] = ExecMarketOrder::epochToDateTimeMS(currTime);
                         pyRecord["delivery_hour"] = ExecMarketOrder::epochToDateTime(delHour);
-                        pyRecord["volume"] = volume / 10.0;
+                        pyRecord["volume"] = volume / self.params.getEnergyScale();
                         if (price.second == std::numeric_limits<int>::min()) {
                             pyRecord["avg_price"] = py::none();
                             pyRecord["worst_accepted_price"] = py::none();
@@ -464,6 +469,8 @@ PYBIND11_MODULE(_bitepy, m) {
         
         // Solve the dynamic programming problem using the last placed order's time
         .def("solve", [](Simulation &self) {
+            const double energyScale = self.params.getEnergyScale();
+            const double rewardScale = self.params.getRewardScale();
             auto orders = self.solve();
             py::list orderList;
             for (const auto &order : orders) {
@@ -472,12 +479,12 @@ PYBIND11_MODULE(_bitepy, m) {
                 pyOrder["time"] = ExecMarketOrder::epochToDateTimeMS(order.time);
                 pyOrder["last_solve_time"] = ExecMarketOrder::epochToDateTimeMS(order.lastSolveTime);
                 pyOrder["hour"] = ExecMarketOrder::epochToDateTime(order.hour);
-                pyOrder["reward"] = order.reward / 1000.0;
-                pyOrder["reward_incl_deg_costs"] = order.rewardInclDegCosts / 1000.0;
-                pyOrder["volume"] = order.volume / 10.0;
+                pyOrder["reward"] = order.reward / rewardScale;
+                pyOrder["reward_incl_deg_costs"] = order.rewardInclDegCosts / rewardScale;
+                pyOrder["volume"] = order.volume / energyScale;
                 pyOrder["type"] = order.type == LimitOrder::Type::Buy ? "Buy" : "Sell";
-                pyOrder["final_pos"] = order.finalPos / 10.0;
-                pyOrder["final_stor"] = order.finalStor / 10.0;
+                pyOrder["final_pos"] = order.finalPos / energyScale;
+                pyOrder["final_stor"] = order.finalStor / energyScale;
                 orderList.append(pyOrder);
             }
             return orderList;

@@ -15,6 +15,7 @@ import os
 from datetime import timedelta
 from tqdm import tqdm
 import sys
+from .products import product_definition, validate_data_product_type, validate_delivery_grid
 
 try:
     from ._bitepy import Simulation_cpp
@@ -41,7 +42,8 @@ class Simulation:
                  log_transactions=False,
                  only_traverse_lob=False,
                  cycle_limit: float = None,
-                 min_hot_queue_size: int = -1,):
+                 min_hot_queue_size: int = -1,
+                 product_type: str = "1h"):
                 #  forecast_horizon_start=10*60,
                 #  forecast_horizon_end=75):
         """
@@ -50,6 +52,7 @@ class Simulation:
         Args:
             start_date (pd.Timestamp): The start datetime of the simulation, i.e. which products are loaded into the simulation. Must be timezone aware.
             end_date (pd.Timestamp): The end datetime of the simulation, i.e. which products are loaded into the simulation. Must be timezone aware.
+            product_type (str): Delivery product duration, either "1h" (default) or "15min".
             trading_start_date (pd.Timestamp, optional): The start datetime of the trading, i.e. when the trading starts. Must be timezone aware. If None, the trading starts at the same time as the start_date.
             storage_max (float, optional): The maximum storage capacity of the storage unit (MWh). Default is 10.0.
             lin_deg_cost (float, optional): The linear degradation cost of the storage unit (€/MWh). Default is 4.0.
@@ -116,6 +119,9 @@ class Simulation:
         #     raise ValueError("forecast_horizon_start must larger than forecast_horizon_end")
         
         self._sim_cpp = Simulation_cpp()
+        self._product_duration_minutes, _ = product_definition(product_type)
+        self._product_type = product_type
+        self._sim_cpp.params.productDurationMinutes = self.product_duration_minutes
 
         self._sim_cpp.params.storageMax = storage_max
         self._sim_cpp.params.linDegCost = lin_deg_cost
@@ -167,6 +173,44 @@ class Simulation:
         self._sim_cpp.params.tradingStartHour = trading_start_date.hour
         self._sim_cpp.params.tradingStartMinute = trading_start_date.minute
 
+    @property
+    def product_type(self):
+        """The delivery product selected for this simulation."""
+        return self._product_type
+
+    @property
+    def product_duration_minutes(self):
+        return self._product_duration_minutes
+
+    @property
+    def product_duration_hours(self):
+        return self.product_duration_minutes / 60.0
+
+    def _annotate_units(self, frame, *, volume_unit="MWh"):
+        if self.product_type == "15min":
+            volume_columns = {"volume", "partial_volume", "match_volume", "cumulative_volume", "total_volume", "quantity"}
+            energy_columns = {"position", "storage", "final_pos", "final_stor"}
+            price_columns = {"price", "low", "high", "last", "wavg", "id1", "id3",
+                             "match_price", "avg_price", "worst_accepted_price", "vwap"}
+            units = {}
+            for column in frame.columns:
+                if column in volume_columns:
+                    units[column] = volume_unit
+                elif column in energy_columns:
+                    units[column] = "MWh"
+                elif column in price_columns:
+                    units[column] = "EUR/MWh"
+                elif "reward" in column:
+                    units[column] = "EUR"
+                elif column == "cycles":
+                    units[column] = "cycles"
+            frame.attrs.update(
+                product_type=self.product_type,
+                product_duration_minutes=self.product_duration_minutes,
+                units=units,
+            )
+        return frame
+
     def add_bin_to_orderqueue(self, bin_data: str):
         """
         Add an order binary file to the simulation's order queue.
@@ -181,7 +225,8 @@ class Simulation:
         Add a DataFrame of orders to the simulation's order queue.
 
         The DataFrame must have the same columns as the saved CSV files, with timestamps in UTC
-        (seconds and milliseconds).
+        (seconds and milliseconds). For quarter-hour orders each row must
+        include product_duration_minutes=15 and a quarter-hour delivery start.
 
         Args:
             df (pd.DataFrame): A DataFrame containing the orders to be added.
@@ -191,6 +236,8 @@ class Simulation:
             - Ensure that all timestamps are in the same timezone.
             - Convert all timestamps to UTC and format them in ISO 8601.
         """
+        validate_data_product_type(df, self.product_type)
+        validate_delivery_grid(df["start"], self.product_type)
         if (df["start"].dt.tz is None and df["transaction"].dt.tz is None and df["validity"].dt.tz is None):
             raise ValueError("All timestamps of input df must be timezone aware")
         if not (df["start"].dt.tz == df["transaction"].dt.tz and df["start"].dt.tz == df["validity"].dt.tz):
@@ -332,7 +379,7 @@ class Simulation:
         if verbose: print("Simulation finished.")
 
         if self._sim_cpp.params.logTransactions and not transactions.empty:
-            return transactions
+            return self._annotate_units(transactions, volume_unit="MW")
 
     def group_transactions(self, transactions: pd.DataFrame):
         """
@@ -385,7 +432,7 @@ class Simulation:
         else:
             vwap_df = pd.DataFrame()
         
-        return vwap_df
+        return self._annotate_units(vwap_df, volume_unit="MW")
         
     def run_one_day(self, is_last: bool):
         """
@@ -457,7 +504,7 @@ class Simulation:
             "killed_orders": pd.DataFrame(killed_orders, index=None),
             # "balancing_orders": pd.DataFrame(balancing_orders, index=None), # removed for later versions of the code
         }
-        return logs
+        return {name: self._annotate_units(frame) for name, frame in logs.items()}
 
     def get_transactions(self):
         """
@@ -479,7 +526,7 @@ class Simulation:
         if not transactions.empty:
             transactions["timestamp"] = pd.to_datetime(transactions["timestamp"], utc=True)
             transactions["delivery_hour"] = pd.to_datetime(transactions["delivery_hour"], utc=True)
-        return transactions
+        return self._annotate_units(transactions, volume_unit="MW")
     
     def print_parameters(self):
         """
@@ -570,7 +617,7 @@ class Simulation:
             vol_price_list["current_time"] = pd.to_datetime(vol_price_list["current_time"], utc=True)
             vol_price_list["delivery_hour"] = pd.to_datetime(vol_price_list["delivery_hour"], utc=True)
             
-        return vol_price_list
+        return self._annotate_units(vol_price_list)
 
     def submit_limit_orders(self, df: pd.DataFrame):
         """
@@ -584,7 +631,7 @@ class Simulation:
                 The DataFrame must have the following columns:
                     - transaction_time: The time when the order should be submitted (timezone aware, up to millisecond precision).
                     - price: The price of the limit order (€/MWh).
-                    - volume: The volume of the limit order (MWh, positive for buy, negative for sell).
+                    - volume: The quantity of the limit order in MW.
                     - side: The side of the order ('buy' or 'sell').
                     - delivery_time: The delivery time for the order (timezone aware, required).
 
@@ -621,9 +668,7 @@ class Simulation:
         if df["delivery_time"].isna().any():
             raise ValueError("delivery_time cannot contain NaT values - all delivery times are required")
 
-        # check that the delivery time is a full hour exactly
-        if (df["delivery_time"].dt.minute != 0).any():
-            raise ValueError("delivery_time must be a full hour exactly for hourly products")
+        validate_delivery_grid(df["delivery_time"], self.product_type)
 
         # volume must be > 0
         if df["volume"].le(0).any():
@@ -694,7 +739,7 @@ class Simulation:
 
         self._sim_cpp.clearLimitOrderMatches() # clear existing matches
         
-        return matches_df
+        return self._annotate_units(matches_df)
 
     def has_orders_remaining(self) -> bool:
         """
@@ -777,25 +822,25 @@ class Simulation:
         # Convert list of dicts to pandas DataFrame
         if not order_list:
             # Return empty DataFrame with expected columns
-            return pd.DataFrame(columns=[
+            return self._annotate_units(pd.DataFrame(columns=[
                 'dp_run', 'time', 'last_solve_time', 'hour', 'reward',
                 'reward_incl_deg_costs', 'volume', 'type', 'final_pos', 'final_stor'
-            ])
+            ]))
         
         order_df = pd.DataFrame(order_list)
         order_df['time'] = pd.to_datetime(order_df['time'], utc=True)
         order_df['last_solve_time'] = pd.to_datetime(order_df['last_solve_time'], utc=True)
         order_df['hour'] = pd.to_datetime(order_df['hour'], utc=True)
         
-        return order_df
+        return self._annotate_units(order_df)
 
     def transform_lob_to_levels(
         self,
         lob_state_df: pd.DataFrame,
         exchange: str = "EPEX",
-        product_name: str = "XBID_Hour_Power",
+        product_name: str = None,
         delivery_area: str = "10YDE-VE-------2",
-        product_duration_hours: int = 1
+        product_duration_hours: float = None
     ) -> pd.DataFrame:
         """
         Transforms the output of get_limit_order_book_state (individual orders)
@@ -812,10 +857,10 @@ class Simulation:
             Static value for the 'product' column in the output.
         delivery_area : str, optional
             Static value for the 'deliveryArea' column in the output.
-        product_duration_hours : int, optional
+        product_duration_hours : float, optional
             Duration of the product in hours, used to calculate
             deliveryEndUtc from delivery_time (which is used as deliveryStartUtc).
-            Default is 1.
+            Defaults to the simulation's product duration.
 
         Returns
         -------
@@ -836,9 +881,13 @@ class Simulation:
         
         # Handle empty input DataFrame
         if lob_state_df.empty:
-            return pd.DataFrame(columns=target_columns)
+            return self._annotate_units(pd.DataFrame(columns=target_columns), volume_unit="MW")
 
         all_orders_dfs = []
+        if product_name is None:
+            product_name = product_definition(self.product_type)[1][1]
+        if product_duration_hours is None:
+            product_duration_hours = self.product_duration_hours
         product_duration = pd.Timedelta(hours=product_duration_hours)
 
         # Group by each product (identified by its delivery_time)
@@ -889,12 +938,12 @@ class Simulation:
 
         # Handle case where input was not empty but contained no orders
         if not all_orders_dfs:
-            return pd.DataFrame(columns=target_columns)
+            return self._annotate_units(pd.DataFrame(columns=target_columns), volume_unit="MW")
 
         # Combine all products and sides into one DataFrame
         final_df = pd.concat(all_orders_dfs, ignore_index=True)
 
-        return final_df
+        return self._annotate_units(final_df, volume_unit="MW")
 
     def get_limit_order_book_state(self, max_action: float = None, return_dict: bool = False):
         """
@@ -1032,7 +1081,7 @@ class Simulation:
                 })
         
         df = pd.DataFrame(rows)
-        return df
+        return self._annotate_units(df, volume_unit="MW")
 
     def reached_end_of_day(self, is_last: bool) -> bool:
         """
