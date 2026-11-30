@@ -10,9 +10,8 @@
 
 import pandas as pd
 import numpy as np
-import pytz
 import os
-from datetime import timedelta
+from datetime import timedelta, timezone
 from tqdm import tqdm
 import sys
 from .products import product_definition, validate_data_product_type, validate_delivery_grid
@@ -148,7 +147,7 @@ class Simulation:
             raise ValueError("start_date must be before end_date")
         if start_date.tzinfo is None:
             raise ValueError("start_date must be timezone aware")
-        start_date = start_date.astimezone(pytz.utc)
+        start_date = start_date.astimezone(timezone.utc)
         self._sim_cpp.params.startMonth = start_date.month
         self._sim_cpp.params.startDay = start_date.day
         self._sim_cpp.params.startYear = start_date.year
@@ -156,7 +155,7 @@ class Simulation:
         self._sim_cpp.params.startMinute = start_date.minute
         if end_date.tzinfo is None:
             raise ValueError("end_date must be timezone aware")
-        end_date = end_date.astimezone(pytz.utc)
+        end_date = end_date.astimezone(timezone.utc)
         self._sim_cpp.params.endMonth = end_date.month
         self._sim_cpp.params.endDay = end_date.day
         self._sim_cpp.params.endYear = end_date.year
@@ -166,7 +165,7 @@ class Simulation:
         # Set trading start date
         if trading_start_date.tzinfo is None:
             raise ValueError("trading_start_date must be timezone aware")
-        trading_start_date = trading_start_date.astimezone(pytz.utc)
+        trading_start_date = trading_start_date.astimezone(timezone.utc)
         self._sim_cpp.params.tradingStartMonth = trading_start_date.month
         self._sim_cpp.params.tradingStartDay = trading_start_date.day
         self._sim_cpp.params.tradingStartYear = trading_start_date.year
@@ -786,7 +785,7 @@ class Simulation:
             raise ValueError("stop_time must be timezone aware")
         
         # Convert to UTC
-        stop_time_utc = stop_time.astimezone(pytz.utc)
+        stop_time_utc = stop_time.astimezone(timezone.utc)
         
         # Convert to milliseconds since epoch
         stop_time_ms = int(stop_time_utc.timestamp() * 1000)
