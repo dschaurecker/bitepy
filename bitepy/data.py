@@ -14,7 +14,7 @@ from zipfile import ZipFile
 import os
 from tqdm import tqdm
 from pathlib import Path
-from datetime import datetime
+from datetime import date, datetime
 
 try:
     from ._bitepy import Simulation_cpp
@@ -47,13 +47,15 @@ class Data:
                 "quantity": np.float64,
             },
         )
-        df.rename(columns={"Unnamed: 0": "id"}, inplace=True)
+        df = df.rename(columns={"Unnamed: 0": "id"})
+        if "product_duration_minutes" in df and not df["product_duration_minutes"].eq(60).fillna(False).all():
+            raise ValueError("Quarter-hour order binaries require a bitepy version with 15-minute simulation support")
         ids = df["id"].to_numpy(dtype=np.int64).tolist()
         initials = df["initial"].to_numpy(dtype=np.int64).tolist()
-        sides = df["side"].to_numpy(dtype="str").tolist()
-        starts = df["start"].to_numpy(dtype="str").tolist()
-        transactions = df["transaction"].to_numpy(dtype="str").tolist()
-        validities = df["validity"].to_numpy(dtype="str").tolist()
+        sides = df["side"].fillna("<NA>").tolist()
+        starts = df["start"].fillna("<NA>").tolist()
+        transactions = df["transaction"].fillna("<NA>").tolist()
+        validities = df["validity"].fillna("<NA>").tolist()
         prices = df["price"].to_numpy(dtype=np.float64).tolist()
         quantities = df["quantity"].to_numpy(dtype=np.float64).tolist()
         return ids, initials, sides, starts, transactions, validities, prices, quantities
@@ -466,6 +468,43 @@ class Data:
                 pbar.update(1)
         
         print("\nWriting CSV data completed.")
+
+    def parse_market_data_fast(
+        self, start_date_str: str, end_date_str: str, marketdatapath: str,
+        savepath: str, market_type: str, product: str = None,
+        max_workers: int = 2, chunk_size: int = 3, verbose: bool = True,
+    ):
+        """Parse 2021+ EPEX ZIP files using the optional Polars backend.
+
+        Select Hourly (default) or Quarter-Hourly. Output CSVs record the
+        delivery duration. Use the regular parser for earlier EPEX formats.
+        When called from a script, use an if __name__ == "__main__" guard.
+        """
+        products = {
+            "Hourly": (60, ("Intraday_Hour_Power", "XBID_Hour_Power")),
+            "Quarter-Hourly": (15, ("Intraday_Quarter_Hour_Power", "XBID_Quarter_Hour_Power")),
+        }
+        product = "Hourly" if product is None else product
+        if product not in products:
+            raise ValueError("product must be 'Hourly' or 'Quarter-Hourly'")
+        minutes, names = products[product]
+        if market_type != "EPEX":
+            if minutes == 15:
+                raise ValueError("Fast quarter-hour raw parsing requires EPEX data")
+            return self.parse_market_data(
+                start_date_str, end_date_str, marketdatapath, savepath, market_type, verbose
+            )
+
+        try:
+            from ._epex_fast import parse_epex_fast
+        except ModuleNotFoundError as exc:
+            if exc.name != "polars":
+                raise
+            raise ImportError("Install bitepy[fast] to use the fast EPEX parser") from exc
+        parse_epex_fast(
+            date.fromisoformat(start_date_str), date.fromisoformat(end_date_str),
+            marketdatapath, savepath, names, minutes, max_workers, chunk_size, verbose,
+        )
 
     def create_bins_from_csv(self, csv_list: list, save_path: str, verbose: bool = True):
         """
